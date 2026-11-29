@@ -2,11 +2,11 @@
 """
 local_eval.py
 
-Runs a local backtest evaluation mimicking the cloud evaluator lambda.
-ENFORCES CLOUD CONSTRAINTS: Blocks disallowed imports to prevent "works locally, fails in cloud" issues.
+Runs a local backtest evaluation identical to the cloud evaluator Lambda.
+Validates submission compatibility, runs Engine, and reports comprehensive metrics.
 
 Usage:
-    python local_eval.py <path_to_submission_py>
+    python src/local_eval.py [path_to_submission_py_or_dir] [path_to_data_file]
 """
 
 import logging
@@ -16,11 +16,16 @@ import importlib.util
 import csv
 import traceback
 from datetime import datetime
+from pathlib import Path
+from typing import Any
 
-# import own modules
-from src.Engine import calculate_sharpe_ratio, Engine
+# Ensure project root is in python path
+project_root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(project_root))
 
-# --- Create Logger Object ---
+from src.Engine import Engine
+
+# --- Logger Setup ---
 os.makedirs("logs", exist_ok=True)
 timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
 log_filename = os.path.join("logs", f"local_eval_{timestamp}.log")
@@ -29,196 +34,293 @@ logger = logging.getLogger("local_eval")
 logger.setLevel(logging.DEBUG)
 logger.propagate = False
 
+# Clear existing handlers if any
+logger.handlers.clear()
+
 file_handler = logging.FileHandler(log_filename)
 file_handler.setLevel(logging.DEBUG)
 console_handler = logging.StreamHandler()
 console_handler.setLevel(logging.INFO)
 
-formatter = logging.Formatter(fmt="%(asctime)s | %(levelname)s | %(name)s | %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+formatter = logging.Formatter(fmt="%(asctime)s | %(levelname)s | %(message)s", datefmt="%H:%M:%S")
 file_handler.setFormatter(formatter)
 console_handler.setFormatter(formatter)
 logger.addHandler(file_handler)
 logger.addHandler(console_handler)
 
-project_root = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, project_root)
 
-# --- CLOUD COMPATIBILITY ENFORCEMENT ---
-def enforce_cloud_constraints():
+def validate_environment() -> None:
     """
-    The Lambda environment only has Python Std Lib, Numpy, Pandas, and Boto3.
-    We must BLOCK other libraries (sklearn, scipy, etc.) that exist in this Docker image
-    but will cause the submission to crash in the cloud.
+    Informs participant of the cloud runtime capabilities.
+    The AWS Lambda Container evaluator natively supports standard ML runtimes:
+    numpy, pandas, scipy, scikit-learn, lightgbm, onnxruntime, joblib, and boto3.
     """
-    print("\n" + "!"*60)
-    print("  CLOUD COMPATIBILITY CHECK")
-    print("  Only 'submission.py' is uploaded. Local helper files are IGNORED.")
-    print("  Allowed external libs: numpy, pandas, boto3.")
-    print("!"*60 + "\n")
-
-    # List of common data science libraries provided in Docker for *exploration* # but NOT available in the Lambda evaluator.
-    FORBIDDEN_MODULES = [
-        "scikit-learn", "sklearn", 
-        "scipy", 
-        "xgboost", 
-        "lightgbm", 
-        "matplotlib", 
-        "seaborn", 
-        "statsmodels", 
-        "tensorflow", 
-        "torch", 
-        "keras"
-    ]
-
-    blocked_count = 0
-    for mod_name in FORBIDDEN_MODULES:
-        # We poison the module cache. If the user tries to import these, 
-        # python will raise an ImportError immediately.
-        sys.modules[mod_name] = None
-        # Block submodules too if they are already loaded or to be safe
-        if mod_name == "scikit-learn": sys.modules["sklearn"] = None
-    
-    logger.info(f"Enforced cloud constraints. {len(FORBIDDEN_MODULES)} non-lambda libraries blocked.")
+    print("\n" + "=" * 65)
+    print("  AIC QUANT MODEL COMPETITION — LOCAL EVALUATION HARNESS")
+    print("  Cloud Evaluator Target: AWS Lambda Container")
+    print("  Supported ML Runtimes: onnxruntime, lightgbm, scikit-learn, joblib")
+    print("=" * 65 + "\n")
 
 
-# --- CSV Reader Logic ---
-def read_and_batch_csv_data(csv_path: str) -> tuple[list[str], list[list[dict]]]:
-    logger.debug(f"Reading and batching data from: {csv_path}")
-    all_rows = []
-    try:
-        with open(csv_path, 'r', encoding='utf-8') as f:
-            header_line = f.readline().strip()
-            headers = [h.strip() for h in header_line.split(',')]
-            f.seek(0)
-            reader = csv.DictReader(f)
-            all_rows = list(reader)
+def read_data_file(data_path: str | Path) -> tuple[list[str], list[list[dict[str, Any]]]]:
+    """
+    Read test market data from CSV or Parquet into batched quotes.
+    Supports wide format and long format.
+    """
+    data_path = Path(data_path)
+    logger.debug(f"Loading data from: {data_path}")
 
-        time_col = 'timestep' if 'timestep' in headers else 'timestamp'
-        
-        if 'product_id' in headers: # LONG FORMAT
-            universe = sorted(list(set(row['product_id'] for row in all_rows)))
-            data_by_product = {ric: [] for ric in universe}
-            price_col = 'mid_price'
-            for row in all_rows:
-                 try:
-                    price = float(row[price_col])
+    if not data_path.exists():
+        raise FileNotFoundError(f"Data file not found at: {data_path}")
+
+    # 1. Parquet file support
+    if data_path.suffix == ".parquet":
+        try:
+            import pandas as pd
+            df = pd.read_parquet(data_path)
+            # Long format (symbol/product_id, ts/timestep, price/close)
+            time_col = "ts" if "ts" in df.columns else ("timestep" if "timestep" in df.columns else "open_time")
+            sym_col = "symbol" if "symbol" in df.columns else "product_id"
+            price_col = "close" if "close" in df.columns else "price"
+
+            if sym_col in df.columns:
+                universe = sorted(df[sym_col].unique().tolist())
+                batched_data = []
+                for ts, group in df.groupby(time_col):
+                    batch = []
+                    for _, row in group.iterrows():
+                        batch.append({
+                            "id": str(row[sym_col]),
+                            "timestep": ts,
+                            "price": float(row[price_col]),
+                            "data": row.to_dict(),
+                        })
+                    batch.append({"id": "Clock", "timestep": ts})
+                    batched_data.append(batch)
+                return universe, batched_data
+            else:
+                # Wide format
+                universe = sorted([c for c in df.columns if c != time_col])
+                batched_data = []
+                for _, row in df.iterrows():
                     ts = row[time_col]
-                    quote = {'id': row['product_id'], 'timestep': ts, 'price': price, 'data': {'Price Close': price}}
-                    data_by_product[row['product_id']].append(quote)
-                 except (ValueError, KeyError): pass
+                    batch = []
+                    for sym in universe:
+                        if pd.notna(row[sym]):
+                            batch.append({
+                                "id": sym,
+                                "timestep": ts,
+                                "price": float(row[sym]),
+                                "data": {"price": float(row[sym])},
+                            })
+                    if batch:
+                        batch.append({"id": "Clock", "timestep": ts})
+                        batched_data.append(batch)
+                return universe, batched_data
+        except ImportError:
+            logger.warning("pandas/pyarrow not installed. Please use CSV for standard library mode.")
 
-            all_quotes = []
-            for ric in universe: all_quotes.extend(data_by_product[ric])
-            all_quotes.sort(key=lambda q: (q['timestep'], q['id']))
+    # 2. CSV file support
+    all_rows = []
+    with open(data_path, "r", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        all_rows = list(reader)
 
-            batched_data = []
-            current_batch = []
-            last_ts = None
-            for quote in all_quotes:
-                ts = quote['timestep']
-                if last_ts is None: last_ts = ts
+    if not all_rows:
+        raise ValueError(f"Data file {data_path} is empty")
+
+    headers = list(all_rows[0].keys())
+    time_col = "timestep" if "timestep" in headers else ("timestamp" if "timestamp" in headers else headers[0])
+
+    if "product_id" in headers or "symbol" in headers:
+        # Long format
+        sym_col = "product_id" if "product_id" in headers else "symbol"
+        price_col = "mid_price" if "mid_price" in headers else ("close" if "close" in headers else "price")
+        universe = sorted(list(set(row[sym_col] for row in all_rows)))
+
+        batched_data = []
+        current_batch = []
+        last_ts = None
+
+        for row in all_rows:
+            try:
+                price = float(row[price_col])
+                ts = row[time_col]
+                quote = {"id": row[sym_col], "timestep": ts, "price": price, "data": row}
+                if last_ts is None:
+                    last_ts = ts
                 if ts != last_ts:
                     if current_batch:
-                         current_batch.append({'id': 'Clock', 'timestep': last_ts})
-                         batched_data.append(current_batch)
+                        current_batch.append({"id": "Clock", "timestep": last_ts})
+                        batched_data.append(current_batch)
                     current_batch = [quote]
                     last_ts = ts
                 else:
                     current_batch.append(quote)
-            if current_batch:
-                 current_batch.append({'id': 'Clock', 'timestep': last_ts})
-                 batched_data.append(current_batch)
+            except (ValueError, KeyError):
+                continue
 
-        else: # WIDE FORMAT
-            universe = sorted([h for h in headers if h != time_col])
-            batched_data = []
-            for row in all_rows:
-                ts = row.get(time_col)
-                current_batch = []
-                for ric in universe:
-                    if row.get(ric) and row[ric] not in ('', 'NaN'):
-                        try:
-                            price = float(row[ric])
-                            quote = {'id': ric, 'timestep': ts, 'price': price, 'data': {'Price Close': price}}
-                            current_batch.append(quote)
-                        except ValueError: pass
-                if current_batch:
-                    current_batch.append({'id': 'Clock', 'timestep': ts})
-                    batched_data.append(current_batch)
+        if current_batch:
+            current_batch.append({"id": "Clock", "timestep": last_ts})
+            batched_data.append(current_batch)
 
         return universe, batched_data
-    except Exception as e:
-        print(f"ERROR: Failed to process CSV file {csv_path}: {e}")
-        sys.exit(1)
 
-# --- Load Submission ---
-def load_submission(submission_path: str):
-    logger.debug(f"Loading submission from: {submission_path}")
-    
-    # 1. Enforce constraints BEFORE loading the file
-    enforce_cloud_constraints()
+    else:
+        # Wide format
+        universe = sorted([h for h in headers if h != time_col])
+        batched_data = []
+        for row in all_rows:
+            ts = row.get(time_col)
+            current_batch = []
+            for ric in universe:
+                val = row.get(ric)
+                if val and val not in ("", "NaN", "null"):
+                    try:
+                        price = float(val)
+                        quote = {"id": ric, "timestep": ts, "price": price, "data": {"Price Close": price}}
+                        current_batch.append(quote)
+                    except ValueError:
+                        pass
+            if current_batch:
+                current_batch.append({"id": "Clock", "timestep": ts})
+                batched_data.append(current_batch)
 
-    try:
-        spec = importlib.util.spec_from_file_location("submission", submission_path)
-        if spec is None: raise ImportError(f"Could not load spec for {submission_path}")
-        mod = importlib.util.module_from_spec(spec)
-       
-        # Mock pricing modules so imports don't fail
-        sys.modules['pricing'] = importlib.import_module('src.pricing')
-        sys.modules['pricing.Market'] = importlib.import_module('src.pricing.Market')
-        sys.modules['pricing.Portfolio'] = importlib.import_module('src.pricing.Portfolio')
+        return universe, batched_data
 
-        spec.loader.exec_module(mod)
 
-        if not hasattr(mod, 'build_trader'):
-            raise AttributeError("submission.py must define 'build_trader(universe)'")
-        
-        return mod.build_trader
-    
-    except ImportError as e:
-        print(f"\n❌ IMPORT ERROR: {e}")
-        print("   Remember: The cloud environment DOES NOT have libraries like sklearn, scipy, or xgboost.")
-        print("   You must use only standard Python, numpy, and pandas.\n")
-        sys.exit(1)
-    except Exception as e:
-        print(f"ERROR: Failed to load submission.py: {e}")
-        traceback.print_exc()
-        sys.exit(1)
+def load_submission(submission_path: str | Path) -> tuple[Any, Path | None]:
+    """
+    Dynamically load participant submission.py and detect weights directory.
+    Returns (build_trader_function, weights_dir).
+    """
+    sub_path = Path(submission_path)
+    if sub_path.is_dir():
+        submission_file = sub_path / "submission.py"
+        weights_dir = sub_path / "weights"
+    else:
+        submission_file = sub_path
+        weights_dir = sub_path.parent / "weights"
+
+    if not submission_file.exists():
+        raise FileNotFoundError(f"submission.py not found at: {submission_file}")
+
+    logger.debug(f"Loading submission file: {submission_file}")
+    validate_environment()
+
+    # Inject mock pricing modules so imports succeed seamlessly
+    import src.pricing as pricing_mod
+    import src.pricing.Market as market_mod
+    import src.pricing.Portfolio as portfolio_mod
+    import src.pricing.BaseStrategy as base_strat_mod
+
+    sys.modules["pricing"] = pricing_mod
+    sys.modules["pricing.Market"] = market_mod
+    sys.modules["pricing.Portfolio"] = portfolio_mod
+    sys.modules["pricing.BaseStrategy"] = base_strat_mod
+
+    # Also make src.features available as features
+    import src.features as features_mod
+    sys.modules["features"] = features_mod
+
+    spec = importlib.util.spec_from_file_location("submission", str(submission_file))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not load module spec for: {submission_file}")
+
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    if not hasattr(mod, "build_trader"):
+        raise AttributeError("submission.py must define 'build_trader(universe)'")
+
+    return mod.build_trader, (weights_dir if weights_dir.exists() else None)
+
+
+def print_evaluation_summary(results: dict[str, Any]) -> None:
+    """Prints a clean ASCII table summary of the backtest results."""
+    sharpe = results.get("sharpe_ratio", 0.0)
+    sortino = results.get("sortino_ratio", 0.0)
+    max_dd = results.get("max_drawdown_pct", 0.0)
+    pnl = results.get("total_pnl", 0.0)
+    ret_pct = results.get("total_return_pct", 0.0)
+    final_nav = results.get("final_nav", 0.0)
+    trades = results.get("trade_count", 0)
+    fees = results.get("total_fees", 0.0)
+    volume = results.get("total_volume", 0.0)
+
+    print("\n" + "=" * 55)
+    print("          📊 LOCAL EVALUATION PERFORMANCE SUMMARY")
+    print("=" * 55)
+    print(f"  Annualized Sharpe Ratio :  {sharpe:>12.4f}")
+    print(f"  Annualized Sortino Ratio:  {sortino:>12.4f}")
+    print(f"  Maximum Drawdown        :  {max_dd:>11.2f}%")
+    print(f"  Total Return            :  {ret_pct:>11.2f}%")
+    print(f"  Net PnL                 :  ${pnl:>11.2f}")
+    print(f"  Final Net Asset Value   :  ${final_nav:>11.2f}")
+    print("-" * 55)
+    print(f"  Executed Trades Count   :  {trades:>12d}")
+    print(f"  Total Traded Volume     :  ${volume:>11.2f}")
+    print(f"  Total Fees Incurred     :  ${fees:>11.2f}")
+    print("=" * 55 + "\n")
+
+
+def generate_sample_data_if_missing(data_path: Path) -> None:
+    """Generate minimal synthetic sample data if no data file exists yet."""
+    data_path.parent.mkdir(parents=True, exist_ok=True)
+    universe = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+    import random
+    random.seed(42)
+
+    prices = {"BTCUSDT": 65000.0, "ETHUSDT": 3500.0, "SOLUSDT": 150.0}
+    fieldnames = ["timestep", "product_id", "mid_price", "volume"]
+
+    with open(data_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for t in range(500):
+            ts = f"2027-01-01T{t//60:02d}:{t%60:02d}:00Z"
+            for sym in universe:
+                pct = (random.random() - 0.498) * 0.004
+                prices[sym] *= (1.0 + pct)
+                writer.writerow({
+                    "timestep": ts,
+                    "product_id": sym,
+                    "mid_price": round(prices[sym], 2),
+                    "volume": round(random.uniform(10.0, 500.0), 2),
+                })
+
+
+def main() -> None:
+    # 1. Parse arguments
+    sub_arg = sys.argv[1] if len(sys.argv) > 1 else "submission/submission.py"
+    data_arg = sys.argv[2] if len(sys.argv) > 2 else "data/comp_data.csv"
+
+    data_path = Path(data_arg)
+    if not data_path.exists():
+        logger.info(f"Test data file not found at {data_path}. Generating synthetic sample dataset...")
+        generate_sample_data_if_missing(data_path)
+
+    # 2. Load submission & test data
+    builder_fn, weights_dir = load_submission(sub_arg)
+    universe, data_batches = read_data_file(data_path)
+
+    logger.info(f"Loaded {len(universe)} products across {len(data_batches)} timesteps.")
+
+    # 3. Initialize Engine & Execute
+    engine = Engine(
+        universe=universe,
+        data_batches=data_batches,
+        strategy_builder=builder_fn,
+        initial_cash=100000.0,
+        fee_rate=0.0004,  # Standard 4 bps Binance futures fee
+        model_dir=weights_dir,
+    )
+    results = engine.run()
+
+    # 4. Report
+    print_evaluation_summary(results)
+    logger.info(f"Log written to {log_filename}")
+
 
 if __name__ == "__main__":
-    data_path = os.path.join(os.path.dirname(project_root), "data", "comp_data.csv")
-    
-    if len(sys.argv) != 2:
-        print("Usage: python local_eval.py <path_to_submission_py>")
-        if not os.path.exists(data_path):
-            print(f"ERROR: Default data file not found at {data_path}")
-            sys.exit(1)
-        submission_path = "submission/submission.py" # Default
-    else:
-        submission_path = sys.argv[1]
-
-    if not os.path.exists(data_path):
-         print(f"ERROR: Data file not found at {data_path}. Run 'sync-data' first.")
-         sys.exit(1)
-
-    strategy_builder_func = load_submission(submission_path)
-    universe, data_batches = read_and_batch_csv_data(data_path)
-
-    try:
-        # Pass universe to the builder (Fixes the signature mismatch)
-        engine = Engine(universe, data_batches, strategy_builder_func, initial_cash=100000.0)
-        engine.run()
-    except Exception as e:
-        print(f"\n--- ERROR during Engine Run ---")
-        traceback.print_exc()
-        sys.exit(1)
-    
-    final_nav = engine.portfolio._net_asset_value()
-    pnl = final_nav - engine.initial_cash
-    sharpe = calculate_sharpe_ratio(engine.nav_history)
-
-    logger.info("--- Local Evaluation Metrics ---")
-    logger.info(f"Final NAV:         {final_nav:,.2f}")
-    logger.info(f"Total PnL:         {pnl:,.2f}")
-    logger.info(f"Annualized Sharpe: {sharpe:.4f}")
-    logger.debug("Local evaluation complete.")
+    main()

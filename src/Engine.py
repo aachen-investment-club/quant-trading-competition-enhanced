@@ -1,86 +1,231 @@
-import pandas as pd
-import numpy as np
-import traceback
-import logging
+"""
+Engine.py
 
-# --- Use relative imports if running scripts from parent dir ---
+Core simulation engine for evaluating competition strategies against batched market data.
+Computes risk-adjusted performance metrics including Sharpe ratio, Sortino ratio,
+Max Drawdown, turnover, and total PnL.
+"""
+
+from __future__ import annotations
+import math
+import logging
+import inspect
+from pathlib import Path
+from typing import Any, Callable
+
 from .pricing.Portfolio import Portfolio
 from .pricing.Market import Market
 
 logger = logging.getLogger("local_eval")
 
-# --- Helper function copied from evaluator_lambda.py ---
-def calculate_sharpe_ratio(nav_history, periods_per_year=252):
+
+def calculate_sharpe_ratio(nav_history: list[float], periods_per_year: int = 252 * 24 * 60) -> float:
     """
-    Calculates the annualized Sharpe ratio from a list of NAVs.
+    Calculates the annualized Sharpe ratio from a list of portfolio NAVs.
+    Assumes risk-free rate is 0. Works with or without pandas/numpy.
+    """
+    if not nav_history or len(nav_history) < 2:
+        return 0.0
+
+    returns = []
+    for i in range(1, len(nav_history)):
+        prev = nav_history[i - 1]
+        curr = nav_history[i]
+        if prev > 0:
+            returns.append((curr - prev) / prev)
+        else:
+            returns.append(0.0)
+
+    if not returns:
+        return 0.0
+
+    mean_ret = sum(returns) / len(returns)
+    variance = sum((r - mean_ret) ** 2 for r in returns) / len(returns)
+    std_dev = math.sqrt(variance)
+
+    if std_dev == 0.0:
+        return 0.0
+
+    annualized_mean = mean_ret * periods_per_year
+    annualized_std = std_dev * math.sqrt(periods_per_year)
+
+    if annualized_std == 0.0:
+        return 0.0
+
+    return float(annualized_mean / annualized_std)
+
+
+def calculate_sortino_ratio(nav_history: list[float], periods_per_year: int = 252 * 24 * 60) -> float:
+    """
+    Calculates the annualized Sortino ratio using downside standard deviation.
     Assumes risk-free rate is 0.
     """
     if not nav_history or len(nav_history) < 2:
         return 0.0
-    nav_series = pd.Series(nav_history)
-    returns = nav_series.pct_change().dropna()
-    if returns.empty or returns.std() == 0:
-        return 0.0
-    mean_return = returns.mean()
-    annualized_mean_return = mean_return * periods_per_year
-    std_dev = returns.std()
-    annualized_std_dev = std_dev * np.sqrt(periods_per_year)
-    if annualized_std_dev == 0:
-        return 0.0
-    sharpe = annualized_mean_return / annualized_std_dev
-    return float(sharpe)
-# --- End helper function ---
 
-class Engine():
-    def __init__(self, universe: list[str], data_batches: list[list[dict]], strategy_builder, initial_cash=100000.0) -> None:
-        self.initial_cash = initial_cash
-        self.universe = universe
+    returns = []
+    downside_returns = []
+    for i in range(1, len(nav_history)):
+        prev = nav_history[i - 1]
+        curr = nav_history[i]
+        r = (curr - prev) / prev if prev > 0 else 0.0
+        returns.append(r)
+        if r < 0:
+            downside_returns.append(r ** 2)
+        else:
+            downside_returns.append(0.0)
 
-        # Store pre-processed data directly
+    if not returns or not downside_returns:
+        return 0.0
+
+    mean_ret = sum(returns) / len(returns)
+    downside_std = math.sqrt(sum(downside_returns) / len(downside_returns))
+
+    if downside_std == 0.0:
+        return 0.0
+
+    annualized_mean = mean_ret * periods_per_year
+    annualized_downside_std = downside_std * math.sqrt(periods_per_year)
+
+    if annualized_downside_std == 0.0:
+        return 0.0
+
+    return float(annualized_mean / annualized_downside_std)
+
+
+def calculate_max_drawdown(nav_history: list[float]) -> float:
+    """
+    Calculates maximum peak-to-trough drawdown as a fraction (e.g. 0.15 = 15% drawdown).
+    """
+    if not nav_history or len(nav_history) < 2:
+        return 0.0
+
+    peak = nav_history[0]
+    max_dd = 0.0
+
+    for nav in nav_history:
+        if nav > peak:
+            peak = nav
+        if peak > 0:
+            dd = (peak - nav) / peak
+            if dd > max_dd:
+                max_dd = dd
+
+    return float(max_dd)
+
+
+def compute_all_metrics(
+    nav_history: list[float],
+    portfolio: Portfolio,
+    initial_cash: float,
+    periods_per_year: int = 252 * 24 * 60,
+) -> dict[str, Any]:
+    """Calculate complete metric summary for evaluation and leaderboard reporting."""
+    final_nav = nav_history[-1] if nav_history else initial_cash
+    total_pnl = final_nav - initial_cash
+    total_return_pct = (total_pnl / initial_cash * 100.0) if initial_cash > 0 else 0.0
+
+    sharpe = calculate_sharpe_ratio(nav_history, periods_per_year=periods_per_year)
+    sortino = calculate_sortino_ratio(nav_history, periods_per_year=periods_per_year)
+    max_dd = calculate_max_drawdown(nav_history)
+
+    return {
+        "sharpe_ratio": round(sharpe, 4),
+        "sortino_ratio": round(sortino, 4),
+        "max_drawdown": round(max_dd, 4),
+        "max_drawdown_pct": round(max_dd * 100.0, 2),
+        "initial_cash": round(initial_cash, 2),
+        "final_nav": round(final_nav, 2),
+        "total_pnl": round(total_pnl, 2),
+        "total_return_pct": round(total_return_pct, 2),
+        "trade_count": portfolio.trade_count,
+        "total_volume": round(portfolio.total_volume, 2),
+        "total_fees": round(portfolio.total_fees, 2),
+        "final_leverage": round(portfolio._leverage(), 2),
+    }
+
+
+class Engine:
+    def __init__(
+        self,
+        universe: list[str],
+        data_batches: list[list[dict[str, Any]]],
+        strategy_builder: Callable[..., Any],
+        initial_cash: float = 100000.0,
+        fee_rate: float = 0.0,
+        model_dir: str | Path | None = None,
+        periods_per_year: int = 252 * 24 * 60,
+    ) -> None:
+        self.initial_cash = float(initial_cash)
+        self.universe = list(universe)
         self.data_batches = data_batches
-        self.total_data_points = sum(len(batch) for batch in data_batches)
+        self.total_data_points = sum(len(b) for b in data_batches)
+        self.periods_per_year = periods_per_year
+        self.model_dir = Path(model_dir) if model_dir else None
 
-        # Set strategy, portfolio and market
-        self.market: Market = Market(universe)
-        self.portfolio: Portfolio = Portfolio(cash=initial_cash, market=self.market, leverage_limit=10.0)
+        # Setup market and portfolio
+        self.market = Market(self.universe)
+        self.portfolio = Portfolio(
+            cash=self.initial_cash,
+            market=self.market,
+            leverage_limit=10.0,
+            fee_rate=fee_rate,
+        )
 
-        # Build the strategy using the provided builder function
+        # Build trader strategy
         try:
-            self.strategy = strategy_builder(universe)
-            logger.debug(f"Successfully built trader: {type(self.strategy).__name__}")
+            sig = inspect.signature(strategy_builder)
+            params = sig.parameters
+            if "model_dir" in params:
+                self.strategy = strategy_builder(self.universe, model_dir=self.model_dir)
+            else:
+                self.strategy = strategy_builder(self.universe)
+
+            # If strategy has a model_dir attribute and it was not set, set it
+            if hasattr(self.strategy, "model_dir") and self.model_dir:
+                self.strategy.model_dir = self.model_dir
+                if hasattr(self.strategy, "load_model"):
+                    self.strategy.load_model()
+
+            logger.debug(f"Successfully initialized strategy: {type(self.strategy).__name__}")
         except Exception as e:
-            logger.error(f"ERROR: Failed to build trader from submission.py: {e}")
-            traceback.print_exc()
+            logger.error(f"ERROR: Failed to build trader: {e}")
             raise
 
-        self.nav_history: list[float] = [initial_cash]
+        self.nav_history: list[float] = [self.initial_cash]
+        self.results: dict[str, Any] = {}
 
-    def run(self) -> None:
-        if not hasattr(self.strategy, 'on_quote'):
-             logger.error("ERROR: The trader object built by build_trader() does not have an 'on_quote' method.")
-             return
+    def run(self) -> dict[str, Any]:
+        """
+        Execute backtest across all data batches.
+        Returns a dictionary of all performance metrics.
+        """
+        if not hasattr(self.strategy, "on_quote"):
+            logger.error("ERROR: The trader object does not have an 'on_quote' method.")
+            return {}
 
-        logger.debug("Running local evlauation...")
-        
-        # --- Iterate directly through pre-processed batches ---
+        logger.debug(f"Running simulation with {len(self.data_batches)} timesteps...")
+
         for quote_batch in self.data_batches:
-            
-            # 1. Update market with all quotes in the batch
-            # (The batch includes quotes for all products at one timestamp)
+            # 1. Update market state with incoming batch quotes
             for q in quote_batch:
                 self.market.update(q)
 
-            # 2. Call the trader's logic ONCE per batch
-            # This mimics the cloud lambda's event-driven approach
+            # 2. Invoke trader logic once per timestep
             try:
                 self.strategy.on_quote(self.market, self.portfolio)
             except Exception as e:
-                # Log errors locally to help debugging
-                logger.error(f"\n--- ERROR during on_quote ---")
-                traceback.print_exc()
-                logger.error("--------------------------------\n")
-                # Mimic the cloud's behavior of swallowing exceptions
-                pass 
-            
-            # 3. Record NAV history after the batch
+                logger.error(f"Error during on_quote: {e}")
+
+            # 3. Snapshot NAV
             self.nav_history.append(self.portfolio._net_asset_value())
+
+        # 4. Compute final performance metrics
+        self.results = compute_all_metrics(
+            nav_history=self.nav_history,
+            portfolio=self.portfolio,
+            initial_cash=self.initial_cash,
+            periods_per_year=self.periods_per_year,
+        )
+        self.results["nav_history"] = self.nav_history
+        return self.results

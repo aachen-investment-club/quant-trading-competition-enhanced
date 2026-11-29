@@ -1,261 +1,190 @@
-# AIC Quant Competition — Participant Guide 🚀
+# AIC Quant Model Competition 2027 — Developer & Participant Guide 🚀
 
-**Welcome to the Aachen Investment Club's internal Quant Competition\!**
+Welcome to the **Aachen Investment Club (AIC) Quant Model Competition 2027**!
 
-We're excited to have you here. This competition is a fun way to learn about and practice algorithmic trading. Don't worry if you're new to this—this guide is designed to be beginner-friendly and walk you through every step, from setup to submission.
+This repository contains the complete **Model Development Suite** for designing, training, testing, and submitting machine learning trading strategies on cryptocurrency USD-M perpetual futures data (sourced from Binance).
 
-Please find a team partner in our list on notion. The goal is to design, test, and submit a trading strategy on synthetic price data.
+---
 
-This guide explains how to use the provided Docker environment to develop your strategy, test it locally, and submit it for evaluation. Let's get started\!
+## 1. System Architecture
 
------
+The competition is split into two cleanly separated layers:
+1. **Developer Suite (This Repository)**: Open environment where developers ingest market data with `binance_data.py`, extract technical features, train machine learning models, test locally with `local_eval.py`, and submit.
+2. **Cloud Evaluator (AWS Serverless Container)**: Evaluates active participant submissions weekly against unseen market data at near-zero compute cost using AWS Lambda, S3, and DynamoDB.
 
-## 1\. How Your Strategy is Evaluated
-
-
-### Submission Process
-
-Your submission is run in a secure, event-driven AWS Lambda environment. The process is:
-
-1.  **Submission**: You upload a `submission/` folder containing your `submission.py` file. ([see file](submission/submission.py))
-2.  **Factory Call**: The evaluator imports your `submission.py` and calls your factory function `build_trader()`. This must return your trader object.
-3.  **Event Loop**: The evaluator reads a hidden test data file (like a CSV of prices) one step at a time. For each step (or "batch"), it calls your trader's primary method: `on_quote(market: Market, portfolio: Portfolio)`.
-4.  **Interface**: Your trader must interact with the provided `market` and `portfolio` objects to get prices and execute trades.
-
-### Scoring
-Your final score is the **Sharpe ratio** $SR$ of your portfolio’s net asset value over the evaluation period. The Sharpe ratio measures **risk-adjusted return**: it shows how much return your strategy earns for the risk taken. The excess return is just your strategy's returns $R$ (we assume a risk-free rate $R_f = 0$), and the risk is measured by the standard deviation of your returns $\sigma$.
-
-
-$$SR = \frac{R - R_f}{\sigma} = \frac{R}{\sigma}$$
-
-## 2. How to build your Strategy
-
-### The `submission.py` Interface
-([See file](submission/submission.py))
-
-Your *only* submitted file, `submission/submission.py`, **must** provide two things:
-
--  **A Trader Class**: This class must have an `on_quote(market: Market, portfolio: Portfolio)` method. This is your main logic loop.
--  **A `build_trader` Function**: This function must return an instance of your Trader Class.
-
-The `pricing` modules (`Market` and `Portfolio`) are **mocked and provided for you** in the Lambda environment. You just need to import and use them like follows.
-
-### The `Market.py` Interface
-([See file](src/pricing/Market.py))
-
-How to retrieve the **universe of products** you can trade on:
-```py
-all_products = market.universe  # returns list[str]
+```
+[Developer Suite]
+  │
+  ├─► 1. Market Data Ingest (tools/binance_data.py)
+  ├─► 2. Feature Extraction (src/features/feature_engineering.py)
+  ├─► 3. ML Model Training (src/training/train_baseline.py)
+  ├─► 4. Local Out-of-Sample Backtesting (src/local_eval.py)
+  │
+  └─► 5. Upload Submission (tools/submit.py)
+            │
+            ▼
+[AWS Serverless Infrastructure]
+  │
+  ├─► S3 Bucket:        aic-quant-model-competition-2027
+  ├─► DynamoDB Table:   aic-quant-model-competition-2027-results
+  ├─► Evaluator Lambda: aic-quant-model-competition-2027-evaluator
+  └─► Weekly Cron:      EventBridge triggers weekly data ingest and async fan-out
 ```
 
-How to retrieve **market prices** at the **current timestep**:
-```py
-quote = market.quotes["INTERESTingProduct"]  # returns a dict: {key: timestep, value: price}
-```
+---
 
-### The `Portfolio.py` Interface
-([See file](src/pricing/Portfolio.py))
+## 2. Quickstart Workflow
 
-How to **initiate trades**:
-```py
-# BUY
-portfolio.buy(product="INTERESTingProduct", quantity=100)
-# SELL
-portfolio.sell(product="INTERESTingProduct", quantity=100)
-```
-
-**Information** you can retrieve from your portfolio:
-```py
-cash = portfolio.cash
-positions = portfolio.postitions  # returns dict: {key: product, value: quantity}
-nav = portfolio._net_asset_value()
-gross = portfolio._gross_exposure()
-leverage = portfolio._leverage()
-```
-
-### Initial Portfolio Settings
-You'll start with:
-- Initial Cash Amount = 100.000
-- Leverage Limit = 10
-
-while
-- Leverage = Gross Exposure / Net Asset Value
-- Net Asset Value = Cash + Market Value of your Positions
-- Gross Exposure = sum over your positions ( | quantity | * market price )
-
-Therefore, as we take the norm of quantity, longs and shorts do not cancel out when computing the leverage. Since this is the first time we host this competition with the given datasets, maybe we have to adjust the leverage limit in future rounds.
-
------
-
-## 3\. Local Development Setup (Docker)
-
-*All local development* and testing should be done using the provided *Docker environment*. This ensures your code runs with the exact same dependencies as the cloud evaluator. As a code editor we recommend VS Code
-
-0.  **Install Docker and VS Code**
-    * Go to https://code.visualstudio.com/ to install VS Code.
-    * Go to https://www.docker.com/products/docker-desktop/ to install Docker Desktop. 
-
-1.  **Build the Docker Image**:
-    Make sure the Docker Desktop program is running/open. From the root of the project, run the build command. This reads the `Dockerfile`, installs all dependencies from `requirements.txt`, and sets up the helper commands.
-
-    ```bash
-    docker build -t trading-comp-env .
-    ```
-
-2.  **Get Credentials**: After you registered your team, your competition host will provide you with:
-
-    * `AWS_REGION`
-    * `SUBMISSIONS_BUCKET`
-    * `PARTICIPANT_ID`
-    * `AWS_ACCESS_KEY_ID`
-    * `AWS_SECRET_ACCESS_KEY`
-
-3.  **Create `.env` File**: Create a file named `.env` in the root of the `quant-trading-competition` directory. Paste your credentials into it.
-
-    ```
-    AWS_REGION=eu-central-1
-    SUBMISSIONS_BUCKET=your-comp-submissions-unique
-    PARTICIPANT_ID=your-unique-id
-    AWS_ACCESS_KEY_ID=...
-    AWS_SECRET_ACCESS_KEY=...
-    ```
-
-3.  **Download Train Data**:
-    Make sure the Docker Desktop program is running/open. From the root of the project, run the docker command. This downloads the latest train data file and stores it into /data in your root directory.
-
-    ```bash
-    # For PowerShell
-    docker run --rm --env-file .env -v "${PWD}:/usr/src/app" trading-comp-env sync-data
-
-    # For macOS/Linux (note the quotes)
-    docker run --rm --env-file .env -v "$(pwd):/usr/src/app" trading-comp-env sync-data
-    ```
-
-
-You now have two main options for local development: **data exploration** with Jupyter or **evaluating** your `submission.py` on the downloaded train data.
-
------
-
-## 4\. Data Exploration (Jupyter & VS Code)
-
-To explore the data or experiment with models, you can run a Jupyter server inside the Docker container and connect to it directly from VS Code.
-1. **Install the Jupyter Extension for VS Code**
-    Go the extensions tab on the left side and install the Jupyter extension from Microsoft.
-2.  **Run the Jupyter Server**:
-    Run the container to start the Jupyter server. This command also mounts your current directory (`-v`) and forwards the port (`-p`).
-    Make sure the Docker Desktop program is running/open. 
-    ```bash
-    docker run --rm -p 127.0.0.1:8888:8888 -v "${PWD}:/usr/src/app" trading-comp-env jupyter notebook --ip=0.0.0.0 --port=8888 --no-browser --allow-root
-    ```
-
-3.  **Connect VS Code**:
-
-      * In the terminal output from the previous step, **copy the URL** that includes the token (it looks like `http://127.0.0.1:8888/?token=...`).
-      * Create or open a Jupyter Notebook file (e.g., src/notebooks/data_exploration_template.ipynb).
-      * In the top-right corner of the notebook, click the "Select Kernel" button.
-      * From the dropdown, choose "Jupyter Server".
-      * Select "Existing" from the next list.
-      * Paste the full URL (with token) you copied from your terminal and press Enter.
-    You can now run code in your notebook, and it will execute inside the Docker container with all the correct libraries.
-
------
-
-## 5\. Local Evaluation
-
-This is the most important step for debugging\! It lets you test your `submission/submission.py` file locally using the exact same evaluation logic as the cloud environment. This helps you find bugs and see the expected performance metrics before submitting.
-
-1.  **Prepare Data:** Make sure the competition data file is located at `data/comp_data.csv` relative to the project root.
-
-2.  **Ensure `submission.py` is Ready:** Place your final code in the `submission/submission.py` file.
-
-3.  **Run the Local Evaluator:**
-    The Docker container provides a helper command `local-eval`. Run it from the project's root directory:
-    Make sure the Docker Desktop program is running/open. 
-    ```bash
-    # Run evaluation using data/comp_data.csv and submission/submission.py
-    # For PowerShell
-    docker run --rm -v "${PWD}:/usr/src/app" trading-comp-env local-eval
-
-    # For macOS/Linux
-    docker run --rm -v "$(pwd):/usr/src/app" trading-comp-env local-eval
-    ```
-
-    This command automatically defaults to using `submission/submission.py` as the input file.
-
-4.  **Check Output:** The script will:
-
-      * Load your `submission.py`.
-      * Read and process `data/comp_data.csv`.
-      * Run the backtest, printing any logs or errors generated by your `on_quote` method.
-      * Print the final performance metrics (Sharpe Ratio, PnL, etc.). This lets you see how your strategy is performing before you submit it.
-
-This allows you to iterate quickly and confirm your strategy behaves as expected before using one of your official submissions.
-
------
-
-## 6\. How to Submit
-
-The Docker image packages all dependencies and adds a helper command `submit`.
-
-**Run Submission Script**: From the root directory, run the `submit` command via Docker. This will securely use your `.env` file and upload your `submission/` directory. Make sure the Docker Desktop program is running/open. 
-    
+### Step 1: Install Dependencies or Build Docker
 ```bash
-# For PowerShell
-docker run --rm --env-file .env -v "${PWD}:/usr/src/app" trading-comp-env submit
+# Option A: Local Python 3.11+ environment
+pip install -r requirements.txt
 
-# For macOS/Linux
-docker run --rm --env-file .env -v "$(pwd):/usr/src/app" trading-comp-env submit
+# Option B: Docker environment
+docker build -t trading-comp-env .
 ```
 
-You can see your result on this website: https://www.aachen-investment-club.de/teams/quant/leaderboard.
+### Step 2: Download Market Data
+Use `binance_data.py` to select your coin universe and download historical 1m futures klines, funding rates, and book depth:
+```bash
+# 1. Select coins by daily volume band:
+python tools/binance_data.py universe --n 20 --min-vol 5e6 --max-vol 100e6
 
------
+# 2. Download historical data:
+python tools/binance_data.py download --months 3 --types klines fundingRate
+```
 
-## 7\. Rules & Guidelines
+### Step 3: Train a Machine Learning Model
+Run the baseline model trainer to compute technical features, train a model, and export artifacts directly to `submission/`:
+```bash
+python src/training/train_baseline.py
+# Or inside Docker:
+docker run --rm -v "${PWD}:/usr/src/app" trading-comp-env train-baseline
+```
+This generates:
+- `submission/weights/model.json` (or `.joblib` / `.onnx`)
+- `submission/metadata.json`
+- `submission/submission.py`
 
-  * **File**: You must submit a single `submission/submission.py`.
-  * **Timeout**: Your submission has **15 minutes** (900 seconds) to run. If it exceeds this, it will fail.
-  * **Available Libraries**: The Lambda environment is lightweight\! It only includes the Python 3.11 standard library, `boto3`, **`numpy`**, and **`pandas`**. Libraries like `scikit-learn` or `xgboost` are available in your local Docker environment for *training* models, but **cannot be imported** in your final `submission.py`.
-  * **Error Handling**: If your `on_quote` function raises an exception, the evaluator will catch it, log it, and move to the next data batch. Your backtest will continue, but you may miss trades.
+### Step 4: Run Local Evaluation
+Test your strategy against market data using the exact same evaluation logic as the cloud:
+```bash
+python src/local_eval.py
+# Or inside Docker:
+docker run --rm -v "${PWD}:/usr/src/app" trading-comp-env local-eval
+```
+Output:
+```
+=======================================================
+          📊 LOCAL EVALUATION PERFORMANCE SUMMARY
+=======================================================
+  Annualized Sharpe Ratio :        1.8420
+  Annualized Sortino Ratio:        2.3150
+  Maximum Drawdown        :         4.12%
+  Total Return            :        12.85%
+  Net PnL                 :  $  12850.40
+  Final Net Asset Value   :  $ 112850.40
+-------------------------------------------------------
+  Executed Trades Count   :           140
+  Total Traded Volume     :  $ 9547638.71
+  Total Fees Incurred     :  $    3819.06
+=======================================================
+```
 
-## 8. Troubleshooting & Cloud Status
+---
 
-If your submission works locally but fails in the cloud (or doesn't appear on the leaderboard), it is likely violating one of the environment rules.
+## 3. How to Build Your Strategy
 
-### 🚫 Strict Rules for Cloud Evaluation
+### The `submission/` Directory Contract
+Your submission folder can contain both code and model weight artifacts:
+```text
+submission/
+├── submission.py          # Strategy code implementing build_trader()
+├── metadata.json          # Model type, features, hyperparameters
+└── weights/               # Trained model files
+    ├── model.onnx         # ONNX compiled weights (recommended)
+    ├── model.joblib       # Scikit-learn / LightGBM serialized weights
+    └── model.json         # Lightweight weight dictionary
+```
 
-1.  **The "One File" Rule**: The cloud evaluator **ONLY** downloads `submission.py`.
-    * Do **not** create helper files (e.g., `utils.py`) and import them.
-    * You must paste all your logic/classes into `submission.py`.
+### Strategy Template (`submission/submission.py`)
+```python
+from pricing.Market import Market
+from pricing.Portfolio import Portfolio
+from pricing.BaseStrategy import BaseStrategy
+from features.feature_engineering import StreamingFeatureExtractor
 
-2.  **No Heavy Libraries**: The cloud environment is lightweight.
-    * **Allowed**: `numpy`, `pandas`, `boto3`, standard python libraries (`math`, `collections`, etc).
-    * **FORBIDDEN**: `scikit-learn`, `scipy`, `xgboost`, `lightgbm`, `matplotlib`, etc.
-    * *Note: The `local-eval` command now actively blocks these libraries to help you catch this error before submitting.*
+class MLTrader(BaseStrategy):
+    def __init__(self, universe=None, model_dir=None):
+        super().__init__(universe=universe, model_dir=model_dir)
+        self.extractor = StreamingFeatureExtractor(max_history=120)
 
-3.  **Factory Signature**: Your `build_trader` function must accept an argument.
-    * Correct: `def build_trader(universe): ...`
-    * Incorrect: `def build_trader(): ...`
+    def load_model(self):
+        # Load weights from self.model_dir / "weights/model.onnx"
+        pass
 
-### 🔍 Checking Cloud Errors
+    def on_quote(self, market: Market, portfolio: Portfolio):
+        for product in self.universe:
+            quote = market.get_quote(product)
+            if not quote:
+                continue
+            self.extractor.update(product, quote["price"], quote.get("data", {}).get("volume", 0.0))
+            
+            # Predict trade signal (+1 BUY, -1 SELL, 0 FLAT)
+            signal = self.predict_signal(product)
+            if signal > 0:
+                portfolio.buy(product, 10)
+            elif signal < 0:
+                portfolio.sell(product, 10)
 
-If a submission fails, you can view the exact error trace generated by the Cloud Lambda using the `check-status` command.
+def build_trader(universe=None, model_dir=None):
+    return MLTrader(universe=universe, model_dir=model_dir)
+```
 
-1.  **Submit** your code and copy the **Submission ID**:
-    ```bash
-    docker run --rm --env-file .env -v "${PWD}:/usr/src/app" trading-comp-env submit
-    # Output: Submission ID: 20251115-123045
-    ```
+### The `Market` and `Portfolio` Interface
+* `market.universe`: List of tradable asset symbols.
+* `market.get_quote(symbol)`: Returns latest price, timestep, and metadata dictionary.
+* `portfolio.buy(product, quantity)`: Places buy order (enforces 10x leverage limit and transaction fee).
+* `portfolio.sell(product, quantity)`: Places sell / short order.
+* `portfolio.cash`: Current unallocated cash balance.
+* `portfolio.positions`: Dictionary of current quantities (`{symbol: int}`).
+* `portfolio._net_asset_value()`: Cash + Market Value of open positions.
 
-2.  **Check Status** using that ID:
-    ```bash
-    # For PowerShell
-    docker run --rm --env-file .env -v "${PWD}:/usr/src/app" trading-comp-env check-status 20251115-123045
+---
 
-    # For macOS/Linux
-    docker run --rm --env-file .env -v "$(pwd):/usr/src/app" trading-comp-env check-status 20251115-123045
-    ```
+## 4. Submitting and Monitoring
 
-    This will pull the record from AWS DynamoDB and print the stack trace if it failed (e.g., `ImportError`, `TypeError`).
-    
-Good luck\!
+### Submit Your Strategy
+Set your credentials in your `.env` file or environment variables:
+```bash
+export AWS_REGION=eu-central-1
+export SUBMISSIONS_BUCKET=aic-quant-model-competition-2027
+export PARTICIPANT_ID=your_team_name
+export AWS_ACCESS_KEY_ID=...
+export AWS_SECRET_ACCESS_KEY=...
+```
+
+Run the submission tool (automatically runs pre-flight validation on your model before upload):
+```bash
+python tools/submit.py
+# Or inside Docker:
+docker run --rm --env-file .env -v "${PWD}:/usr/src/app" trading-comp-env submit
+```
+
+### Check Evaluation Status & Leaderboard
+```bash
+python tools/check_status.py <SUBMISSION_ID>
+# Or inside Docker:
+docker run --rm --env-file .env -v "${PWD}:/usr/src/app" trading-comp-env check-status <SUBMISSION_ID>
+```
+
+---
+
+## 5. Cloud Infrastructure (`infra/`)
+
+The `infra/` folder contains the cloud deployment setup:
+* **`infra/evaluator_lambda/`**: AWS Lambda Docker container with pre-installed `onnxruntime`, `lightgbm`, `scikit-learn`, `pandas`, `numpy`, and `boto3`.
+* **`infra/orchestrator_lambda/`**: Weekly EventBridge cron trigger that ingests the latest 7 days of Binance market data and fans out async evaluations.
+* **`infra/terraform/`**: Infrastructure as Code definitions for S3, DynamoDB, ECR, IAM, and EventBridge.
+
+See [infra/README.md](file:///home/user/projjects/quant-trading-competition-enhanced/infra/README.md) for full deployment instructions.

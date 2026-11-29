@@ -1,88 +1,91 @@
 #!/usr/bin/env python3
 """
-Check the status of a specific submission ID in the cloud DynamoDB table.
-Usage: python tools/check_status.py <SUBMISSION_ID>
+tools/check_status.py
+
+Checks submission evaluation status and metrics in the DynamoDB results table.
+
+Usage:
+    python tools/check_status.py [SUBMISSION_ID]
 """
 
+from __future__ import annotations
 import os
 import sys
-import boto3
-import time
-from decimal import Decimal
+from typing import Any
 
-# Try to load .env manually if python-dotenv is not installed in the minimal env
 try:
     from dotenv import load_dotenv
     load_dotenv()
 except ImportError:
     pass
 
-def check_submission_status(submission_id):
-    # Configuration
-    # These env vars are set by the Docker container or your .env file
-    PARTICIPANT_ID = os.environ.get("PARTICIPANT_ID")
-    REGION = os.environ.get("AWS_REGION", "eu-central-1")
-    # The default table name from Terraform
-    TABLE_NAME = os.environ.get("DDB_TABLE", "trading_competition_scores")
+try:
+    import boto3
+    from botocore.exceptions import BotoCoreError, ClientError
+except ImportError:
+    boto3 = None
+    BotoCoreError = Exception
+    ClientError = Exception
 
-    if not PARTICIPANT_ID:
-        print("❌ Error: PARTICIPANT_ID not set. Are you running this via Docker?")
-        return
+DEFAULT_TABLE = "aic-quant-model-competition-2027-results"
+DEFAULT_REGION = "eu-central-1"
 
-    print(f"Checking status for Participant: {PARTICIPANT_ID}, Submission: {submission_id}...")
-    print(f"Region: {REGION}, Table: {TABLE_NAME}")
+
+def check_status(submission_id: str) -> None:
+    participant_id = os.environ.get("PARTICIPANT_ID")
+    region = os.environ.get("AWS_REGION", DEFAULT_REGION)
+    table_name = os.environ.get("DDB_TABLE", DEFAULT_TABLE)
+
+    if not participant_id:
+        print("❌ Error: PARTICIPANT_ID environment variable not set (e.g. export PARTICIPANT_ID=team_alpha)")
+        sys.exit(1)
+
+    print(f"Querying status for Participant: {participant_id}, Submission: {submission_id}")
+    print(f"Region: {region} | Table: {table_name}")
 
     try:
-        dynamodb = boto3.resource('dynamodb', region_name=REGION)
-        table = dynamodb.Table(TABLE_NAME)
-
+        ddb = boto3.resource("dynamodb", region_name=region)
+        table = ddb.Table(table_name)
         response = table.get_item(
             Key={
-                'participant_id': PARTICIPANT_ID,
-                'submission_id': submission_id
+                "participant_id": participant_id,
+                "submission_id": submission_id,
             }
         )
     except Exception as e:
-        print(f"❌ Error connecting to AWS: {e}")
-        print("   Check your .env file credentials.")
+        print(f"❌ Error querying DynamoDB: {e}")
         return
 
-    item = response.get('Item')
-    
+    item = response.get("Item")
     if not item:
-        print("\n⚠️  Record not found yet.")
-        print("   - The evaluation might still be running (it takes 1-3 minutes).")
-        print("   - Or the submission ID is incorrect.")
-        print("   - Or the evaluator crashed before writing to DB (check imports!).")
+        print("\n⏳ Submission record not found yet.")
+        print("   - Evaluation may be currently running.")
+        print("   - Or check if the submission ID is correct.")
         return
 
-    print("\n" + "="*40)
-    
-    # Check for Error
-    if 'error' in item:
-        print("❌ EVALUATION FAILED")
-        print("-" * 40)
-        print(f"Error Message from Cloud:\n{item['error']}")
-        print("-" * 40)
-        print("Common fixes:")
-        print("1. Did you import a disallowed library (sklearn, scipy)?")
-        print("2. Did you include helper files? (Only submission.py is used)")
-        print("3. Does build_trader() accept the 'universe' argument?")
+    print("\n" + "=" * 55)
+    status = item.get("status", "UNKNOWN")
+    if status == "FAILED" or "error" in item:
+        print("  ❌ EVALUATION FAILED")
+        print("=" * 55)
+        print(f"  Error message:\n  {item.get('error', 'Unknown error')}")
     else:
-        print("✅ EVALUATION SUCCESS")
-        print("-" * 40)
-        print(f"Sharpe Ratio:   {item.get('sharpe_ratio', 'N/A')}")
-        print(f"Score:          {item.get('score', 'N/A')}")
-        print(f"PnL:            {item.get('pnl', 'N/A')}")
-        print(f"Final NAV:      {item.get('final_nav', 'N/A')}")
-    
-    print("="*40 + "\n")
+        print("  ✅ EVALUATION COMPLETED")
+        print("=" * 55)
+        print(f"  Week / Round         : {item.get('week_id', 'N/A')}")
+        print(f"  Annualized Sharpe    : {item.get('sharpe_ratio', 'N/A')}")
+        print(f"  Annualized Sortino   : {item.get('sortino_ratio', 'N/A')}")
+        print(f"  Max Drawdown (%)     : {item.get('max_drawdown_pct', 'N/A')}%")
+        print(f"  Total Return (%)     : {item.get('total_return_pct', 'N/A')}%")
+        print(f"  Net PnL ($)          : {item.get('total_pnl', 'N/A')}")
+        print(f"  Final NAV ($)        : {item.get('final_nav', 'N/A')}")
+        print(f"  Trades Executed      : {item.get('trade_count', 'N/A')}")
+        print(f"  Timestamp            : {item.get('timestamp', 'N/A')}")
+    print("=" * 55 + "\n")
+
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: check-status <SUBMISSION_ID>")
-        print("   or: python tools/check_status.py <SUBMISSION_ID>")
+        print("Usage: python tools/check_status.py <SUBMISSION_ID>")
         sys.exit(1)
-    
-    sub_id = sys.argv[1]
-    check_submission_status(sub_id)
+    check_status(sys.argv[1])

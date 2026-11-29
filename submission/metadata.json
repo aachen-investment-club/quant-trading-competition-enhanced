@@ -1,0 +1,21 @@
+{
+  "author": "Competition Developer",
+  "model_type": "SimpleModelArtifact",
+  "feature_names": [
+    "return_1",
+    "return_5",
+    "return_15",
+    "ma_ratio_5_15",
+    "ma_ratio_5_50",
+    "rsi_14",
+    "volatility_20",
+    "volume_ratio_15"
+  ],
+  "universe": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT"
+  ],
+  "training_samples": 2643,
+  "target": "5_period_forward_return"
+}

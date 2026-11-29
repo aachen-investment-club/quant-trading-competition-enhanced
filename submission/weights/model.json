@@ -1,0 +1,24 @@
+{
+  "type": "SimpleModelArtifact",
+  "weights": [
+    0.0023,
+    0.0105,
+    0.0322,
+    0.0105,
+    0.045,
+    1.5249,
+    0.0002,
+    0.0333
+  ],
+  "bias": 0.0,
+  "feature_names": [
+    "return_1",
+    "return_5",
+    "return_15",
+    "ma_ratio_5_15",
+    "ma_ratio_5_50",
+    "rsi_14",
+    "volatility_20",
+    "volume_ratio_15"
+  ]
+}
