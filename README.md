@@ -151,6 +151,22 @@ def build_trader(universe=None, model_dir=None):
 * `portfolio.positions`: Dictionary of current quantities (`{symbol: int}`).
 * `portfolio._net_asset_value()`: Cash + Market Value of open positions.
 
+### Primary Evaluation Metric (Score)
+
+Your submission is scored using the **Risk-Adjusted Daily Excess Return Ratio**, which replaces the simple Sharpe ratio as the primary competition metric:
+
+$$\text{Score} = \frac{\text{average}(x_d)}{\text{std}(x_d)} \qquad x_d = R_d - n_d \cdot M_d$$
+
+Where:
+* $x_d$ = net excess return on day $d$
+* $R_d$ = model's return on day $d$, after Binance fees ($0.05\%$) and spread
+* $n_d$ = net position on day $d$ as a share of capital (longs minus shorts divided by NAV)
+* $M_d$ = market return on day $d$ (simple average return across all eligible coins)
+* $\text{average}(x_d)$ = mean of $x_d$ over all live evaluation days
+* $\text{std}(x_d)$ = sample standard deviation of $x_d$ over all live evaluation days
+
+This metric isolates pure **alpha** from broad crypto market beta: if a model holds an unhedged directional position during a market-wide rally or dump, $n_d \cdot M_d$ strips out the market drift, evaluating only the model's relative predictive skill and execution quality.
+
 ### Trade Cost Model
 * **Binance Taker Fee**: **0.05%** per trade (`fee_rate = 0.0005`, standard fee without BNB discount).
 * **Spread**: **Dynamic from quote** or default **2 bps** (`spread_rate = 0.0002`). Each trade incurs half-spread slippage per execution leg, crossing mid to ask on BUY and mid to bid on SELL.

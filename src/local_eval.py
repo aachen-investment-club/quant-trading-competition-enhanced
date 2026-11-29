@@ -238,6 +238,11 @@ def load_submission(submission_path: str | Path) -> tuple[Any, Path | None]:
 
 def print_evaluation_summary(results: dict[str, Any]) -> None:
     """Prints a clean ASCII table summary of the backtest results."""
+    score = results.get("score", 0.0)
+    avg_excess = results.get("avg_daily_excess_return", 0.0) * 100.0
+    std_excess = results.get("std_daily_excess_return", 0.0) * 100.0
+    live_days = results.get("live_days_count", 0)
+
     sharpe = results.get("sharpe_ratio", 0.0)
     sortino = results.get("sortino_ratio", 0.0)
     max_dd = results.get("max_drawdown_pct", 0.0)
@@ -250,26 +255,31 @@ def print_evaluation_summary(results: dict[str, Any]) -> None:
     total_costs = results.get("total_trade_costs", fees + spread_costs)
     volume = results.get("total_volume", 0.0)
 
-    print("\n" + "=" * 58)
+    print("\n" + "=" * 60)
     print("          📊 LOCAL EVALUATION PERFORMANCE SUMMARY")
-    print("=" * 58)
-    print(f"  Annualized Sharpe Ratio :  {sharpe:>14.4f}")
-    print(f"  Annualized Sortino Ratio:  {sortino:>14.4f}")
-    print(f"  Maximum Drawdown        :  {max_dd:>13.2f}%")
-    print(f"  Total Return            :  {ret_pct:>13.2f}%")
-    print(f"  Net PnL                 :  ${pnl:>13.2f}")
-    print(f"  Final Net Asset Value   :  ${final_nav:>13.2f}")
-    print("-" * 58)
-    print(f"  Executed Trades Count   :  {trades:>14d}")
-    print(f"  Total Traded Volume     :  ${volume:>13.2f}")
-    print(f"  Binance Fees (0.05%)    :  ${fees:>13.2f}")
-    print(f"  Spread Costs            :  ${spread_costs:>13.2f}")
-    print(f"  Total Trade Costs       :  ${total_costs:>13.2f}")
-    print("=" * 58 + "\n")
+    print("=" * 60)
+    print(f"  🏆 Competition Score (Main) :  {score:>12.4f}  [avg(x_d)/std(x_d)]")
+    print(f"  Mean Daily Excess Return (x):  {avg_excess:>11.4f}%")
+    print(f"  Std Daily Excess Return     :  {std_excess:>11.4f}%")
+    print(f"  Live Evaluated Days Count   :  {live_days:>12d}")
+    print("-" * 60)
+    print(f"  Annualized Sharpe (Reference): {sharpe:>12.4f}")
+    print(f"  Annualized Sortino Ratio    :  {sortino:>12.4f}")
+    print(f"  Maximum Drawdown            :  {max_dd:>11.2f}%")
+    print(f"  Total Return                :  {ret_pct:>11.2f}%")
+    print(f"  Net PnL                     :  ${pnl:>11.2f}")
+    print(f"  Final Net Asset Value       :  ${final_nav:>11.2f}")
+    print("-" * 60)
+    print(f"  Executed Trades Count       :  {trades:>12d}")
+    print(f"  Total Traded Volume         :  ${volume:>11.2f}")
+    print(f"  Binance Fees (0.05%)        :  ${fees:>11.2f}")
+    print(f"  Spread Costs                :  ${spread_costs:>11.2f}")
+    print(f"  Total Trade Costs           :  ${total_costs:>11.2f}")
+    print("=" * 60 + "\n")
 
 
 def generate_sample_data_if_missing(data_path: Path) -> None:
-    """Generate minimal synthetic sample data if no data file exists yet."""
+    """Generate minimal synthetic sample data spanning 7 days."""
     data_path.parent.mkdir(parents=True, exist_ok=True)
     universe = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
     import random
@@ -281,17 +291,19 @@ def generate_sample_data_if_missing(data_path: Path) -> None:
     with open(data_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
-        for t in range(500):
-            ts = f"2027-01-01T{t//60:02d}:{t%60:02d}:00Z"
-            for sym in universe:
-                pct = (random.random() - 0.498) * 0.004
-                prices[sym] *= (1.0 + pct)
-                writer.writerow({
-                    "timestep": ts,
-                    "product_id": sym,
-                    "mid_price": round(prices[sym], 2),
-                    "volume": round(random.uniform(10.0, 500.0), 2),
-                })
+        for d in range(1, 8):
+            day_str = f"2027-01-{d:02d}"
+            for h in range(12):
+                ts = f"{day_str}T{h*2:02d}:00:00Z"
+                for sym in universe:
+                    pct = (random.random() - 0.498) * 0.005
+                    prices[sym] *= (1.0 + pct)
+                    writer.writerow({
+                        "timestep": ts,
+                        "product_id": sym,
+                        "mid_price": round(prices[sym], 2),
+                        "volume": round(random.uniform(10.0, 500.0), 2),
+                    })
 
 
 def main() -> None:
