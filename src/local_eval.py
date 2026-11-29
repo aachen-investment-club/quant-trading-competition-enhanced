@@ -246,22 +246,26 @@ def print_evaluation_summary(results: dict[str, Any]) -> None:
     final_nav = results.get("final_nav", 0.0)
     trades = results.get("trade_count", 0)
     fees = results.get("total_fees", 0.0)
+    spread_costs = results.get("total_spread_costs", 0.0)
+    total_costs = results.get("total_trade_costs", fees + spread_costs)
     volume = results.get("total_volume", 0.0)
 
-    print("\n" + "=" * 55)
+    print("\n" + "=" * 58)
     print("          📊 LOCAL EVALUATION PERFORMANCE SUMMARY")
-    print("=" * 55)
-    print(f"  Annualized Sharpe Ratio :  {sharpe:>12.4f}")
-    print(f"  Annualized Sortino Ratio:  {sortino:>12.4f}")
-    print(f"  Maximum Drawdown        :  {max_dd:>11.2f}%")
-    print(f"  Total Return            :  {ret_pct:>11.2f}%")
-    print(f"  Net PnL                 :  ${pnl:>11.2f}")
-    print(f"  Final Net Asset Value   :  ${final_nav:>11.2f}")
-    print("-" * 55)
-    print(f"  Executed Trades Count   :  {trades:>12d}")
-    print(f"  Total Traded Volume     :  ${volume:>11.2f}")
-    print(f"  Total Fees Incurred     :  ${fees:>11.2f}")
-    print("=" * 55 + "\n")
+    print("=" * 58)
+    print(f"  Annualized Sharpe Ratio :  {sharpe:>14.4f}")
+    print(f"  Annualized Sortino Ratio:  {sortino:>14.4f}")
+    print(f"  Maximum Drawdown        :  {max_dd:>13.2f}%")
+    print(f"  Total Return            :  {ret_pct:>13.2f}%")
+    print(f"  Net PnL                 :  ${pnl:>13.2f}")
+    print(f"  Final Net Asset Value   :  ${final_nav:>13.2f}")
+    print("-" * 58)
+    print(f"  Executed Trades Count   :  {trades:>14d}")
+    print(f"  Total Traded Volume     :  ${volume:>13.2f}")
+    print(f"  Binance Fees (0.05%)    :  ${fees:>13.2f}")
+    print(f"  Spread Costs            :  ${spread_costs:>13.2f}")
+    print(f"  Total Trade Costs       :  ${total_costs:>13.2f}")
+    print("=" * 58 + "\n")
 
 
 def generate_sample_data_if_missing(data_path: Path) -> None:
@@ -312,7 +316,8 @@ def main() -> None:
         data_batches=data_batches,
         strategy_builder=builder_fn,
         initial_cash=100000.0,
-        fee_rate=0.0004,  # Standard 4 bps Binance futures fee
+        fee_rate=0.0005,        # 0.05% Binance futures taker fee (without BNB discount)
+        default_spread=0.0002,  # 2 bps default spread (half-spread 0.01% per trade leg)
         model_dir=weights_dir,
     )
     results = engine.run()

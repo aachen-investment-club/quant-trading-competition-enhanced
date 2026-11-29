@@ -7,7 +7,7 @@ Setup (Python 3.9+):
 
 1) Pick coins. Uses Binance's public futures API (no key, no account):
        python binance_data.py universe
-       python binance_data.py universe --n 30 --min-vol 3e6 --max-vol 80e6
+       python binance_data.py universe --n 30 --min-vol 10e6 --min-listed-days 180
    -> all_perps.csv   every USDT perp, ranked by median daily $ volume (look here to tune the band)
    -> universe.csv    your picks (tradable=True) + BTC/ETH as data-only reference (tradable=False)
 
@@ -271,7 +271,20 @@ def run_jobs(jobs, workers, label):
 
 
 def cmd_download(a):
-    syms = a.symbols or pd.read_csv(a.universe).symbol.tolist()
+    if a.symbols:
+        syms = a.symbols
+    else:
+        df_uni = pd.read_csv(a.universe)
+        # Apply filters if columns exist
+        if "median_daily_usd_vol" in df_uni.columns and hasattr(a, "min_vol"):
+            df_uni = df_uni[df_uni.median_daily_usd_vol >= a.min_vol]
+        if "listed_days" in df_uni.columns and hasattr(a, "min_listed_days"):
+            df_uni = df_uni[df_uni.listed_days >= a.min_listed_days]
+        if "tradable" in df_uni.columns:
+            syms = df_uni[df_uni.tradable].symbol.tolist()
+        else:
+            syms = df_uni.symbol.tolist()
+
     today = datetime.now(timezone.utc).date()
     end = today - timedelta(days=1)
     if a.start:
@@ -447,9 +460,9 @@ def main():
 
     u = sub.add_parser("universe", help="pick small/mid-cap USDT perps by volume")
     u.add_argument("--n", type=int, default=40, help="number of tradable coins (default 40)")
-    u.add_argument("--min-vol", type=float, default=5e6, help="min median daily $ volume (default 5e6)")
+    u.add_argument("--min-vol", type=float, default=10e6, help="min median daily $ volume (default 10e6 / $10M)")
     u.add_argument("--max-vol", type=float, default=100e6, help="max median daily $ volume (default 100e6)")
-    u.add_argument("--min-listed-days", type=int, default=365, help="min days since listing (default 365)")
+    u.add_argument("--min-listed-days", type=int, default=180, help="min days since listing (default 180 / 6 months)")
     u.add_argument("--max-spread-bps", type=float, default=None, help="drop coins with a wider spread right now")
     u.add_argument("--vol-days", type=int, default=30, help="days used for the median volume (default 30)")
     u.add_argument("--reference", nargs="*", default=["BTCUSDT", "ETHUSDT"], help="data-only coins")
@@ -459,6 +472,8 @@ def main():
     d = sub.add_parser("download", help="download data.binance.vision files for the universe")
     d.add_argument("--universe", default="universe.csv")
     d.add_argument("--symbols", nargs="*", help="use these symbols instead of universe.csv")
+    d.add_argument("--min-vol", type=float, default=10e6, help="min median daily $ volume filter (default 10e6 / $10M)")
+    d.add_argument("--min-listed-days", type=int, default=180, help="min days listed filter (default 180 / 6 months)")
     d.add_argument("--months", type=int, default=3, help="full months back, plus this month (default 3)")
     d.add_argument("--start", help="start date YYYY-MM-DD (overrides --months)")
     d.add_argument("--types", nargs="*", default=DEFAULT_TYPES, help=f"default: {' '.join(DEFAULT_TYPES)}")

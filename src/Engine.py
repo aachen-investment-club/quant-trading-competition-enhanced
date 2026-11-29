@@ -141,6 +141,8 @@ def compute_all_metrics(
         "trade_count": portfolio.trade_count,
         "total_volume": round(portfolio.total_volume, 2),
         "total_fees": round(portfolio.total_fees, 2),
+        "total_spread_costs": round(getattr(portfolio, "total_spread_costs", 0.0), 2),
+        "total_trade_costs": round(portfolio.total_fees + getattr(portfolio, "total_spread_costs", 0.0), 2),
         "final_leverage": round(portfolio._leverage(), 2),
     }
 
@@ -152,7 +154,8 @@ class Engine:
         data_batches: list[list[dict[str, Any]]],
         strategy_builder: Callable[..., Any],
         initial_cash: float = 100000.0,
-        fee_rate: float = 0.0,
+        fee_rate: float = 0.0005,        # 0.05% Binance fee (without BNB discount)
+        default_spread: float = 0.0002,  # 2 bps default spread
         model_dir: str | Path | None = None,
         periods_per_year: int = 252 * 24 * 60,
     ) -> None:
@@ -170,6 +173,7 @@ class Engine:
             market=self.market,
             leverage_limit=10.0,
             fee_rate=fee_rate,
+            default_spread=default_spread,
         )
 
         # Build trader strategy

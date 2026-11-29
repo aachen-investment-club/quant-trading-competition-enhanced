@@ -45,10 +45,10 @@ docker build -t trading-comp-env .
 ```
 
 ### Step 2: Download Market Data
-Use `binance_data.py` to select your coin universe and download historical 1m futures klines, funding rates, and book depth:
+Use `binance_data.py` to select your coin universe (limited to >= $10M median daily volume and listed for at least 6 months) and download historical 1m futures klines, funding rates, and book depth:
 ```bash
-# 1. Select coins by daily volume band:
-python tools/binance_data.py universe --n 20 --min-vol 5e6 --max-vol 100e6
+# 1. Select coins by daily volume band (min $10M) and listed for >= 6 months (180 days):
+python tools/binance_data.py universe --n 20 --min-vol 10e6 --min-listed-days 180
 
 # 2. Download historical data:
 python tools/binance_data.py download --months 3 --types klines fundingRate
@@ -144,11 +144,17 @@ def build_trader(universe=None, model_dir=None):
 ### The `Market` and `Portfolio` Interface
 * `market.universe`: List of tradable asset symbols.
 * `market.get_quote(symbol)`: Returns latest price, timestep, and metadata dictionary.
-* `portfolio.buy(product, quantity)`: Places buy order (enforces 10x leverage limit and transaction fee).
+* `market.get_spread(symbol)`: Returns latest spread rate (or None if not present).
+* `portfolio.buy(product, quantity)`: Places buy order (enforces 10x leverage limit and trade costs).
 * `portfolio.sell(product, quantity)`: Places sell / short order.
 * `portfolio.cash`: Current unallocated cash balance.
 * `portfolio.positions`: Dictionary of current quantities (`{symbol: int}`).
 * `portfolio._net_asset_value()`: Cash + Market Value of open positions.
+
+### Trade Cost Model
+* **Binance Taker Fee**: **0.05%** per trade (`fee_rate = 0.0005`, standard fee without BNB discount).
+* **Spread**: **Dynamic from quote** or default **2 bps** (`spread_rate = 0.0002`). Each trade incurs half-spread slippage per execution leg, crossing mid to ask on BUY and mid to bid on SELL.
+* **Total Trade Cost**: `Binance Fee (0.05%) + Spread Cost`.
 
 ---
 

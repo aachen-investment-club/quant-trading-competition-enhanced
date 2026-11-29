@@ -13,7 +13,8 @@ class TestPortfolio(unittest.TestCase):
         self.market = Market(["AAPL", "TSLA"])
         self.market.update({"id": "AAPL", "price": 100.0, "timestep": 1})
         self.market.update({"id": "TSLA", "price": 200.0, "timestep": 1})
-        self.portfolio = Portfolio(cash=10000.0, market=self.market, leverage_limit=2.0)
+        # Zero fees/spread for pure leverage limit tests
+        self.portfolio = Portfolio(cash=10000.0, market=self.market, leverage_limit=2.0, fee_rate=0.0, default_spread=0.0)
 
     def test_buy_within_leverage(self):
         """Buying within leverage limit should succeed."""
@@ -57,13 +58,25 @@ class TestPortfolio(unittest.TestCase):
         self.assertFalse(result)
 
     def test_fee_calculation(self):
-        """Test transaction fee deduction."""
-        fee_portfolio = Portfolio(cash=10000.0, market=self.market, leverage_limit=2.0, fee_rate=0.001)
-        # Buy 50 AAPL @ 100 -> Cost = 5000, Fee = 5
-        self.assertTrue(fee_portfolio.buy("AAPL", 50))
-        self.assertAlmostEqual(fee_portfolio.cash, 4995.0, delta=1e-3)
-        self.assertAlmostEqual(fee_portfolio.total_fees, 5.0, delta=1e-3)
-        self.assertEqual(fee_portfolio.trade_count, 1)
+        """Test Binance fee (0.05% without BNB discount) + spread deduction."""
+        portfolio = Portfolio(
+            cash=10000.0,
+            market=self.market,
+            leverage_limit=2.0,
+            fee_rate=0.0005,        # 0.05% Binance fee
+            default_spread=0.0002,  # 2 bps spread (0.01% half-spread per leg)
+        )
+        # Buy 50 AAPL @ 100 -> Cost = 5000
+        # Binance Fee (0.05%) = 5000 * 0.0005 = 2.50
+        # Half-spread cost (0.01%) = 5000 * 0.0001 = 0.50
+        # Total cost = 3.00
+        self.assertTrue(portfolio.buy("AAPL", 50))
+        self.assertAlmostEqual(portfolio.cash, 4997.0, delta=1e-3)
+        self.assertAlmostEqual(portfolio.total_fees, 2.50, delta=1e-3)
+        self.assertAlmostEqual(portfolio.total_spread_costs, 0.50, delta=1e-3)
+        summary = portfolio.summary()
+        self.assertAlmostEqual(summary["total_trade_costs"], 3.00, delta=1e-3)
+        self.assertEqual(portfolio.trade_count, 1)
 
 
 if __name__ == "__main__":
