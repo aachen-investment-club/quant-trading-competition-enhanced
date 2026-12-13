@@ -2,7 +2,7 @@
 # HOST_GUIDE.md
 # /infra
 /data/*
-
+*.csv
 __pycache__
 *.pyc
 .ipynb_checkpoints

@@ -131,7 +131,7 @@ def calculate_excess_return_score(daily_snapshots: list[dict[str, Any]]) -> dict
         nav_end = snaps[-1]["nav"]
         prev_nav_end = nav_end
 
-        R_d = (nav_end - nav_start) / max(nav_start, 1e-8)
+        R_d = nav_end / nav_start - 1 if nav_start > 0 else -1.0
 
         # 2. Net position on day d as share of capital (n_d = longs minus shorts / NAV)
         net_shares = [s["net_position_share"] for s in snaps]
@@ -348,6 +348,7 @@ class Engine:
         self.total_data_points = sum(len(b) for b in data_batches)
         self.periods_per_year = periods_per_year
         self.model_dir = Path(model_dir) if model_dir else None
+        self.bankrupt = False
 
         # Setup market and portfolio
         self.market = Market(self.universe)
@@ -411,6 +412,11 @@ class Engine:
 
             # 3. Snapshot NAV and net exposure
             nav = self.portfolio._net_asset_value()
+            if nav <= 0:
+                logger.error(f"Account wiped out at timestep {bar_idx} (NAV ${nav:,.0f}). Stopping.")
+                self.nav_history.append(0.0)
+                self.bankrupt = True
+                break
             self.nav_history.append(nav)
 
             # Determine timestep and day key
@@ -443,5 +449,8 @@ class Engine:
             excess_metrics=excess_metrics,
             periods_per_year=self.periods_per_year,
         )
+        self.results["bankrupt"] = self.bankrupt
+        if self.bankrupt:
+            self.results["score"] = -999.0   # wiped out = ranked last
         self.results["nav_history"] = self.nav_history
         return self.results
