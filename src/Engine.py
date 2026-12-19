@@ -55,42 +55,36 @@ def calculate_excess_return_score(daily_snapshots: list[dict[str, Any]]) -> dict
     """
     Computes the competition's primary evaluation metric:
         Score = average(x_d) / std(x_d)
-        x_d = R_d - n_d * M_d
+        x_d   = R_d - n_bar * M_d   if the market helped you over the whole period (n_bar * average(M_d) > 0)
+        x_d   = R_d                 otherwise
+
+        R_d   = return of the account on day d, after fees and spread: NAV_end / NAV_start - 1
+        n_bar = average net position (longs minus shorts, as a share of the account) over all days
+        M_d   = market return on day d (equal-weight basket of all eligible coins)
+
+    Gains from riding the market are removed, losses from it are not.
+    Position size makes no difference: half the size gives exactly the same score.
+    A strategy with a negative total return never gets a positive score (its sign is flipped).
+    A wiped-out account (NAV <= 0) gets score -999.
 
     Args:
         daily_snapshots: List of timestep records, each containing:
             - 'day': str (e.g. '2027-01-01')
             - 'nav': float (portfolio NAV after fees & spread)
-            - 'net_position_share': float (longs - shorts / NAV)
+            - 'net_position_share': float ((longs - shorts) / NAV)
             - 'prices': dict[str, float] (universe coin prices at this timestep)
-            
-    Returns:
-        Dictionary containing:
-            - score: float (primary evaluation score)
-            - avg_daily_excess_return: float
-            - std_daily_excess_return: float
-            - daily_excess_returns: list[float] (x_d per day)
-            - daily_model_returns: list[float] (R_d per day)
-            - daily_market_returns: list[float] (M_d per day)
-            - daily_net_positions: list[float] (n_d per day)
-            - live_days: list[str] (names of evaluated days)
-            - live_days_count: int
     """
+    empty = {
+        "score": 0.0, "avg_daily_excess_return": 0.0, "std_daily_excess_return": 0.0,
+        "daily_excess_returns": [], "daily_model_returns": [], "daily_market_returns": [],
+        "daily_net_positions": [], "avg_net_position": 0.0, "live_days": [], "live_days_count": 0,
+        "bankrupt": False,
+    }
     if not daily_snapshots:
-        return {
-            "score": 0.0,
-            "avg_daily_excess_return": 0.0,
-            "std_daily_excess_return": 0.0,
-            "daily_excess_returns": [],
-            "daily_model_returns": [],
-            "daily_market_returns": [],
-            "daily_net_positions": [],
-            "live_days": [],
-            "live_days_count": 0,
-        }
+        return empty
 
     # Group snapshots by day
-    days_order = []
+    days_order: list[str] = []
     by_day: dict[str, list[dict[str, Any]]] = {}
     for snap in daily_snapshots:
         d = snap["day"]
@@ -99,89 +93,72 @@ def calculate_excess_return_score(daily_snapshots: list[dict[str, Any]]) -> dict
             days_order.append(d)
         by_day[d].append(snap)
 
-    # If only 1 calendar day is present, partition into sub-periods (e.g. 4 intra-day sessions)
-    # so that local test runs on 1-day sample data can still compute and verify the score
+    # If only 1 calendar day is present, split it into 4 sessions so local tests on 1-day data still work
     if len(days_order) == 1 and len(daily_snapshots) >= 4:
-        all_snaps = daily_snapshots
-        chunk_size = max(1, len(all_snaps) // 4)
-        by_day = {}
-        days_order = []
+        chunk = max(1, len(daily_snapshots) // 4)
+        by_day, days_order = {}, []
         for i in range(4):
-            session_key = f"Session_{i+1}"
-            days_order.append(session_key)
-            start_i = i * chunk_size
-            end_i = (i + 1) * chunk_size if i < 3 else len(all_snaps)
-            by_day[session_key] = all_snaps[start_i:end_i]
+            key = f"Session_{i + 1}"
+            days_order.append(key)
+            by_day[key] = daily_snapshots[i * chunk:(i + 1) * chunk if i < 3 else len(daily_snapshots)]
 
-    x_list = []
-    R_list = []
-    M_list = []
-    n_list = []
-    valid_days = []
-
-    prev_nav_end = None
+    R_list, M_list, n_list, valid_days = [], [], [], []
+    prev_nav_end, prev_prices_end = None, None
+    bankrupt = False
 
     for d in days_order:
         snaps = by_day[d]
         if not snaps:
             continue
 
-        # 1. Model return on day d (R_d): after fees and spread
+        # 1. Account log return on day d (R_d), starting where the previous day ended
         nav_start = prev_nav_end if prev_nav_end is not None else snaps[0]["nav"]
         nav_end = snaps[-1]["nav"]
-        prev_nav_end = nav_end
+        if nav_start <= 0 or nav_end <= 0:
+            bankrupt = True
+            break
+        R_d = nav_end / nav_start - 1
 
-        R_d = nav_end / nav_start - 1 if nav_start > 0 else -1.0
-
-        # 2. Net position on day d as share of capital (n_d = longs minus shorts / NAV)
+        # 2. Net position on day d (average over the day's snapshots)
         net_shares = [s["net_position_share"] for s in snaps]
-        n_d = sum(net_shares) / max(len(net_shares), 1)
+        n_d = sum(net_shares) / len(net_shares)
 
-        # 3. Market return on day d (M_d): simple average of all eligible coins
-        first_prices = snaps[0]["prices"]
+        # 3. Market log return on day d (M_d), over the same period as R_d
+        first_prices = prev_prices_end if prev_prices_end is not None else snaps[0]["prices"]
         last_prices = snaps[-1]["prices"]
+        coin_returns = [last_prices[c] / p0 - 1 for c, p0 in first_prices.items()
+                        if p0 > 0 and last_prices.get(c, 0) > 0]
+        M_d = sum(coin_returns) / len(coin_returns) if coin_returns else 0.0   # equal-weight basket
 
-        coin_returns = []
-        for coin, p_start in first_prices.items():
-            if coin in last_prices and p_start > 0:
-                p_end = last_prices[coin]
-                coin_returns.append((p_end - p_start) / p_start)
-
-        M_d = (sum(coin_returns) / len(coin_returns)) if coin_returns else 0.0
-
-        # 4. Net excess return on day d: x_d = R_d - n_d * M_d
-        x_d = R_d - (n_d * M_d)
-
-        x_list.append(x_d)
+        prev_nav_end, prev_prices_end = nav_end, last_prices
         R_list.append(R_d)
         M_list.append(M_d)
         n_list.append(n_d)
         valid_days.append(d)
 
-    # 5. Score = average(x_d) / std(x_d)
-    D = len(x_list)
+    if bankrupt:
+        return {**empty, "score": -999.0, "bankrupt": True, "live_days": valid_days,
+                "live_days_count": len(valid_days)}
+    D = len(R_list)
     if D == 0:
-        return {
-            "score": 0.0,
-            "avg_daily_excess_return": 0.0,
-            "std_daily_excess_return": 0.0,
-            "daily_excess_returns": [],
-            "daily_model_returns": [],
-            "daily_market_returns": [],
-            "daily_net_positions": [],
-            "live_days": [],
-            "live_days_count": 0,
-        }
+        return empty
 
+    # 4. Net excess return. Market part = average net position x market return.
+    #    If the market part helped you over the whole period, it is removed (no credit for riding the market).
+    #    If it hurt you, it stays (no refund). So a strategy that lost money always scores negative.
+    n_bar = sum(n_list) / D
+    market_helped = n_bar * (sum(M_list) / D) > 0
+    x_list = [R - n_bar * M if market_helped else R for R, M in zip(R_list, M_list)]
+
+    # 5. Score = average(x_d) / std(x_d)
     avg_x = sum(x_list) / D
+    std_x = math.sqrt(sum((x - avg_x) ** 2 for x in x_list) / (D - 1)) if D >= 2 else 0.0
+    score = avg_x / std_x if std_x > 0.0 else 0.0
 
-    if D >= 2:
-        variance_x = sum((x - avg_x) ** 2 for x in x_list) / (D - 1)
-        std_x = math.sqrt(variance_x)
-    else:
-        std_x = 0.0
-
-    score = (avg_x / std_x) if std_x > 0.0 else 0.0
+    # 6. A strategy that lost money overall never gets a positive score
+    total_return = prev_nav_end / by_day[days_order[0]][0]["nav"] - 1
+    if total_return < 0 and score > 0:
+        score = -score
 
     return {
         "score": round(score, 4),
@@ -191,8 +168,11 @@ def calculate_excess_return_score(daily_snapshots: list[dict[str, Any]]) -> dict
         "daily_model_returns": [round(r, 6) for r in R_list],
         "daily_market_returns": [round(m, 6) for m in M_list],
         "daily_net_positions": [round(n, 6) for n in n_list],
+        "avg_net_position": round(n_bar, 6),
+        "total_return": round(total_return, 6),
         "live_days": valid_days,
-        "live_days_count": len(valid_days),
+        "live_days_count": D,
+        "bankrupt": False,
     }
 
 
